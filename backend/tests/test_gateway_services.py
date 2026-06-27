@@ -772,6 +772,89 @@ def test_start_run_uses_internal_owner_header_for_persistence(_stub_app_config):
     assert task_context["user_id"] == "owner-1"
 
 
+def test_start_run_stamps_internal_owner_role_oauth_context(_stub_app_config):
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import patch
+    from uuid import UUID
+
+    from langgraph.checkpoint.memory import InMemorySaver
+    from langgraph.store.memory import InMemoryStore
+
+    from app.gateway.auth.models import User
+    from app.gateway.internal_auth import INTERNAL_OWNER_USER_ID_HEADER_NAME, INTERNAL_SYSTEM_ROLE
+    from app.gateway.services import start_run
+    from deerflow.persistence.thread_meta.memory import MemoryThreadMetaStore
+    from deerflow.runtime import RunManager
+    from deerflow.runtime.runs.store.memory import MemoryRunStore
+
+    owner_user_id = "11111111-2222-3333-4444-555555555555"
+
+    class FakeLocalProvider:
+        async def get_user(self, user_id: str):
+            assert user_id == owner_user_id
+            return User(
+                id=UUID(owner_user_id),
+                email="owner@example.com",
+                password_hash=None,
+                system_role="admin",
+                oauth_provider="github",
+                oauth_id="gh-owner",
+            )
+
+    async def _scenario():
+        thread_store = MemoryThreadMetaStore(InMemoryStore())
+        await thread_store.create("channel-thread", user_id="default", metadata={"legacy": True})
+        state = SimpleNamespace(
+            stream_bridge=SimpleNamespace(),
+            run_manager=RunManager(store=MemoryRunStore()),
+            checkpointer=InMemorySaver(),
+            store=InMemoryStore(),
+            run_event_store=SimpleNamespace(),
+            run_events_config=None,
+            thread_store=thread_store,
+        )
+        request = SimpleNamespace(
+            headers={INTERNAL_OWNER_USER_ID_HEADER_NAME: owner_user_id},
+            state=SimpleNamespace(user=SimpleNamespace(id="default", system_role=INTERNAL_SYSTEM_ROLE)),
+            app=SimpleNamespace(state=state),
+        )
+        body = SimpleNamespace(
+            assistant_id="lead_agent",
+            input={"messages": [{"role": "human", "content": "hi"}]},
+            metadata={},
+            config={"context": {"user_role": "spoofed", "oauth_provider": "spoofed", "oauth_id": "spoofed"}},
+            context={"user_id": "channel-user-7"},
+            on_disconnect="cancel",
+            multitask_strategy="reject",
+            stream_mode=None,
+            stream_subgraphs=False,
+            interrupt_before=None,
+            interrupt_after=None,
+        )
+        captured: dict[str, object] = {}
+
+        async def fake_run_agent(*args, **kwargs):
+            captured["context"] = dict(kwargs["config"]["context"])
+
+        with (
+            patch("app.gateway.services.get_local_provider", return_value=FakeLocalProvider()),
+            patch("app.gateway.services.resolve_agent_factory", return_value=object()),
+            patch("app.gateway.services.run_agent", side_effect=fake_run_agent),
+        ):
+            record = await start_run(body, "channel-thread", request)
+            await record.task
+
+        return captured["context"]
+
+    runtime_context = asyncio.run(_scenario())
+
+    assert runtime_context["user_id"] == "channel-user-7"
+    assert runtime_context["user_role"] == "admin"
+    assert runtime_context["oauth_provider"] == "github"
+    assert runtime_context["oauth_id"] == "gh-owner"
+
+
 # ---------------------------------------------------------------------------
 # build_run_config — context / configurable precedence (LangGraph >= 0.6.0)
 # ---------------------------------------------------------------------------

@@ -20,7 +20,7 @@ from langchain_core.messages import BaseMessage
 from langchain_core.messages.utils import convert_to_messages
 from langgraph.types import Command
 
-from app.gateway.deps import get_checkpointer, get_run_context, get_run_manager, get_stream_bridge
+from app.gateway.deps import get_checkpointer, get_local_provider, get_run_context, get_run_manager, get_stream_bridge
 from app.gateway.internal_auth import INTERNAL_SYSTEM_ROLE, get_trusted_internal_owner_user_id
 from app.gateway.utils import sanitize_log_param
 from deerflow.config.app_config import get_app_config
@@ -188,6 +188,31 @@ def inject_authenticated_user_context(config: dict[str, Any], request: Request) 
         runtime_context["user_role"] = getattr(user, "system_role", None)
         runtime_context["oauth_provider"] = getattr(user, "oauth_provider", None)
         runtime_context["oauth_id"] = getattr(user, "oauth_id", None)
+
+
+async def inject_internal_owner_context(config: dict[str, Any], request: Request, owner_user_id: str | None) -> None:
+    """Stamp the bound channel owner's role/OAuth attribution for internal runs."""
+
+    if not owner_user_id:
+        return
+
+    user = getattr(request.state, "user", None)
+    if getattr(user, "system_role", None) != INTERNAL_SYSTEM_ROLE:
+        return
+
+    try:
+        owner = await get_local_provider().get_user(owner_user_id)
+    except Exception:
+        logger.warning("Failed to resolve internal owner user %s for run context", sanitize_log_param(owner_user_id), exc_info=True)
+        return
+    if owner is None:
+        return
+
+    runtime_context = config.setdefault("context", {})
+    if isinstance(runtime_context, dict):
+        runtime_context["user_role"] = getattr(owner, "system_role", None)
+        runtime_context["oauth_provider"] = getattr(owner, "oauth_provider", None)
+        runtime_context["oauth_id"] = getattr(owner, "oauth_id", None)
 
 
 def resolve_agent_factory(assistant_id: str | None):
@@ -472,6 +497,7 @@ async def start_run(
         # Only agent-relevant keys are forwarded; unknown keys (e.g. thread_id) are ignored.
         merge_run_context_overrides(config, getattr(body, "context", None))
         inject_authenticated_user_context(config, request)
+        await inject_internal_owner_context(config, request, owner_user_id)
 
         stream_modes = normalize_stream_modes(body.stream_mode)
 
