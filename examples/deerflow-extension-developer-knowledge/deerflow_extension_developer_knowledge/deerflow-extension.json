@@ -1,0 +1,40 @@
+{
+  "schema_version": 1,
+  "id": "deerflow.developer-knowledge",
+  "locales": {
+    "zh-CN": {
+      "title": "LlamaIndex 开发知识检索",
+      "description": "用 LlamaIndex、本地 embedding 和 Qdrant 为选定的 DeerFlow 技术文档与源码建立检索索引。",
+      "usage": [
+        {
+          "title": "配置本地资料目录",
+          "description": "管理员配置 corpus_path、include_paths 和本地 Qdrant collection，并运行一次索引命令。"
+        },
+        {
+          "title": "提问并核对来源",
+          "description": "询问仓库中的实现或配置，并检查回答引用的相对文件路径和证据片段；无可引用结果时会进行一次有界重试。"
+        }
+      ],
+      "requirements": [
+        "Gateway 已启用 knowledge_search，LlamaIndex 依赖已安装，且本地 Qdrant collection 已建立。"
+      ]
+    },
+    "en-US": {
+      "title": "LlamaIndex developer knowledge search",
+      "description": "Index selected DeerFlow documentation and source with LlamaIndex, local embeddings, and Qdrant.",
+      "usage": [
+        {
+          "title": "Configure a local corpus",
+          "description": "An administrator sets corpus_path, include_paths, and a local Qdrant collection, then runs the index command."
+        },
+        {
+          "title": "Ask and inspect sources",
+          "description": "Ask about the repository and verify the cited relative file path and excerpt; one bounded retry runs when no citable result is found."
+        }
+      ],
+      "requirements": [
+        "The Gateway must enable knowledge_search, install the LlamaIndex dependencies, and have the local Qdrant collection indexed."
+      ]
+    }
+  }
+}

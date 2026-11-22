@@ -89,10 +89,20 @@ def _tool(name, coroutine, description):
         coroutine=coroutine,
         name=name,
         response_format="content_and_artifact",
-        description=description + " Within this turn's scope. Cite only supplied [citation:Title](#knowledge-source-ID) links exactly; never invent source locators or relations.",
+        description=description
+        + (
+            " Within this turn's scope. Use only claims directly supported by returned excerpts; "
+            "if the excerpts do not establish an answer, say the available evidence is insufficient "
+            "instead of guessing. Cite only supplied [citation:Title](#knowledge-source-ID) links "
+            "exactly; never invent source locators or relations."
+        ),
     )
 
 
-knowledge_search_tool = _tool("knowledge_search", _knowledge_search_entrypoint, "Search accessible document evidence.")
+knowledge_search_tool = _tool(
+    "knowledge_search",
+    _knowledge_search_entrypoint,
+    "Search accessible document evidence.",
+)
 knowledge_entries_search_tool = _tool("knowledge_entries_search", _entries_search_entrypoint, "Search accessible published Wiki and knowledge entries.")
 entity_relations_search_tool = _tool("entity_relations_search", _relations_search_entrypoint, "Search upstream entities and relations. Returned paths may be incomplete; absence does not disprove a relation.")
