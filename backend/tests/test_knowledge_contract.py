@@ -98,7 +98,7 @@ def test_budget_skips_oversized_hits_and_retains_later_evidence(oversized_index,
     assert result.model_dump() == snapshot
 
 
-def test_default_budget_retains_short_source_after_oversized_hit():
+def test_default_budget_preserves_long_chunks_and_later_short_sources():
     sources = [KnowledgeSource(provider="demo", title=f"Guide {i}", excerpt=f"Evidence {i}: " + "x" * 788) for i in range(1, 9)]
     large = KnowledgeSource(provider="demo", title="L" * 500, excerpt="z" * 800)
     short = KnowledgeSource(provider="demo", title="Short policy", excerpt="Annual leave is 15 days.")
@@ -106,11 +106,21 @@ def test_default_budget_retains_short_source_after_oversized_hit():
 
     text, artifact = format_result(result)
 
-    assert len(text) <= 8000
+    assert len(text) <= 12000
     assert short.excerpt in text
-    assert text.endswith("… (response truncated)")
-    assert sources_from_messages([{"type": "tool", "content": text, "artifact": artifact}]) == [*sources, short]
-    assert len(artifact["knowledge_sources"]) == 9
+    assert not text.endswith("… (response truncated)")
+    assert sources_from_messages([{"type": "tool", "content": text, "artifact": artifact}]) == [*sources, large, short]
+    assert len(artifact["knowledge_sources"]) == 10
+
+
+def test_default_budget_keeps_complete_tech_support_excerpt_over_800_chars():
+    excerpt = "lead-in " + "x" * 900 + " critical version-specific fix"
+    source = KnowledgeSource(provider="demo", title="Fix", excerpt=excerpt)
+
+    text, artifact = format_result(RetrievalResult(hits=[RetrievalHit(content=excerpt, source=source)]))
+
+    assert excerpt in text
+    assert artifact["knowledge_sources"][0]["excerpt"] == excerpt
 
 
 @pytest.mark.parametrize("oversized_first", [False, True])

@@ -138,3 +138,19 @@ Grounding guard 不会拿 TechQA 的参考答案判对错。它先检查草稿�
 在上述检索与生成校准之后，另用隔离的 DeerFlow Gateway 做了工作流 API 验收：Lead Agent 委派文档与代码调查、执行 `knowledge_search` 核对；`prepare_customer_reply` 暂停在 HITL 审批点，经编辑决定后从同一线程恢复。另一条线程在 Bash 执行前暂停，经审批恢复后运行定向 pytest，工具回执为 `1 passed in 6.98s`。相关 Langfuse trace 已通过 Observations API v2 查到。
 
 审批决定由本地 acceptance harness 通过 Gateway API 提交；本次没有模拟浏览器上的人工点击，没有发送客户消息，也没有验证 Gateway 重启后的持久恢复。因此可以描述为“已验证 Gateway API 上的审批中断与同线程 checkpoint 恢复”，不能声称网页人工审批或跨重启恢复已验收。检索与答案质量结论仍以本报告前文的 TechQA 数据和小样本校准范围为准。
+
+## 2026-11-23 不确定答案转工程师核验
+
+调整了答案审核的失败路径：GroundingMiddleware 在无来源、自动 reviewer 无法确认依据、无效引用或 reviewer 服务异常时，不再直接返回拒答文本，而是生成 `request_answer_review` 工具调用。该工具必须加入 Gateway 的 `hitl_approval.always_ask_tools`，因此会使用 DeerFlow 原生审批中断，在聊天审批卡中展示问题、答案草稿、审核原因和检索证据；工程师可编辑、批准或拒绝。批准/编辑后，主线程从 checkpoint 恢复，并将批准稿原样作为最终回答；拒绝后会明确显示仍未核验，不把草稿作为确定答案。
+
+这不是对外消息发送。它也不代表 reviewer 能自动判断答案正确：升级依据仍由模型 reviewer 和引用检查产生；human review 是低把握答案的人工兜底。固定 TechQA 30 题及新提示版本尚未重跑，因此暂不宣称答案正确率或幻觉率改善。离线集成测试验证原生 approval interrupt、卡片字段、编辑后恢复及按原文返回；真实 Gateway 聊天界面的人工点击验收仍需单独完成。
+
+## 2026-11-24 固定 30 题证据预算迭代
+
+本轮只运行固定 30 题的 `hybrid_rrf_grounding_guard`，没有运行 910 题评测，也没有重建 Qdrant 的 85,236 个向量。检查 TechQA 的 tokenizer-aware BM25 chunks 后发现：85,236 个 chunk 中 83.7% 长于知识工具原来的 800 字符单 chunk 上限，99.2% 不超过 2,200 字符。`DEV_Q290` 的结论句就在第 800 字符之后，旧输出把它截掉并触发人工审核。
+
+将知识来源格式化与委派证据转发预算提高为每块 2,200 字符、每次 12,000 字符；grounding 审核提示和人工审核卡也保留到 2,200 字符。针对固定 30 题的复测中，审核结果为 17/30 `ready`、13/30 `pending_engineer_review`，标准来源仍为 18/30 命中 Top 5，citation ID 有效率为 30/30。相较之前同一 30 题运行的 15/30 ready、15/30 pending 和 29/30 有效 citation ID，证据预算修复只带来有限的可交付状态变化，不能据此宣称 17/30 都答对。
+
+本轮还对 12 道输出接近旧 512-token 上限的题做了定向复测。runner 默认生成上限提高到 1,024 tokens；新批次 12/12 引用 ID 有效，生成输出均未触及 1,024 上限，6/12 通过 reviewer，6/12 仍需工程师核验。定向样本有随机生成波动，不能将状态变化全部归因于 token 上限；其中 `TRAIN_Q182`、`TRAIN_Q107`、`TRAIN_Q490`、`TRAIN_Q504` 从上一轮人工审核转为 reviewer 接受，`TRAIN_Q353` 仍因检索证据没有回答 CQWEB 登录页仓库下拉框问题而转审。
+
+同一组 30 题的本地 cross-encoder 排序对照仍为 18/30 gold 文档进入 Top 5；6 题名次改善、6 题变差、18 题不变，未提高整体命中数，因此暂不把 reranker 作为本轮答案质量修复。更直接的短板是候选材料的任务/版本相关性和证据覆盖：即使来源文件命中，片段也可能讲不同症状或相邻版本。下一步应在不重建向量的前提下检查 `chunk_index` 邻块上下文与查询版本锚点约束，并对失败题做逐题正确性复核。`ready`、审核器 verdict、citation ID 有效率和 Token F1 均不能替代人工答案正确率。

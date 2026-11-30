@@ -64,7 +64,7 @@ def citation(source: KnowledgeSource) -> str:
     return f"[citation:{title}](#knowledge-source-{source.id})"
 
 
-def format_result(result: RetrievalResult, *, max_chars_per_chunk: int = 800, max_total_chars: int = 8000) -> tuple[str, dict[str, Any]]:
+def format_result(result: RetrievalResult, *, max_chars_per_chunk: int = 2200, max_total_chars: int = 12000) -> tuple[str, dict[str, Any]]:
     """Budget text and its evidence together; never cut a citation in half."""
     entries: list[str] = []
     sources: list[KnowledgeSource] = []
@@ -137,7 +137,7 @@ def sources_from_messages(messages: Iterable[Any]) -> list[KnowledgeSource]:
     return list(sources.values())[-100:]
 
 
-def forward_sources(report: str, raw_sources: Iterable[Any], *, max_total_chars: int = 8000) -> tuple[str, dict[str, Any]]:
+def forward_sources(report: str, raw_sources: Iterable[Any], *, max_total_chars: int = 12000) -> tuple[str, dict[str, Any]]:
     """Forward only citations backed by child tool evidence, with excerpts."""
     hits = []
     from .contract import RetrievalHit

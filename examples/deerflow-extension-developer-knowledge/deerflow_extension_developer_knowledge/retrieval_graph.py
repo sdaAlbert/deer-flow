@@ -10,7 +10,7 @@ from deerflow.knowledge import RetrievalResult
 from langgraph.graph import END, START, StateGraph
 
 _QUERY_TOKEN_RE = re.compile(r"[a-z0-9_]+|[\u3400-\u9fff]+", re.IGNORECASE)
-_MACHINE_IDENTIFIER_RE = re.compile(r"\b(?:CVE-\d{4}-\d+|ORA-\d+|[A-Z]{2,}\d{3,}|[A-Za-z][A-Za-z0-9]*_[A-Za-z0-9_]+)\b", re.IGNORECASE)
+_MACHINE_IDENTIFIER_RE = re.compile(r"(?i:\b(?:CVE-\d{4}-\d+|ORA-\d+)\b)|\b[A-Z]{2,}\d{3,}\b")
 _ENGLISH_FILLER = {"a", "an", "and", "are", "can", "could", "do", "does", "for", "how", "i", "in", "is", "it", "me", "of", "please", "tell", "the", "to", "what", "where", "which", "with", "would", "you"}
 _CHINESE_FILLER = ("请问", "麻烦", "帮我", "告诉我", "能不能", "可以吗", "如何", "怎么", "哪里", "哪个", "什么", "一下", "这个")
 _MAX_ATTEMPTS = 2
@@ -50,10 +50,7 @@ def _missing_query_anchors(query: str, result: RetrievalResult) -> list[str]:
     anchors = list(dict.fromkeys(_MACHINE_IDENTIFIER_RE.findall(query)))
     if not anchors:
         return []
-    evidence = "\n".join(
-        f"{hit.source.title if hit.source else ''}\n{hit.content}"
-        for hit in result.hits
-    ).casefold()
+    evidence = "\n".join(f"{hit.source.title if hit.source else ''}\n{hit.content}" for hit in result.hits).casefold()
     return [anchor for anchor in anchors if anchor.casefold() not in evidence]
 
 
@@ -71,8 +68,9 @@ def build_bounded_retrieval_graph(
 ):
     """Build a stateless retrieve-check-retry graph around one provider search.
 
-    The gate checks for a usable cited excerpt, exact technical identifiers from
-    the query, and optionally a configured retrieval/reranker score threshold.
+    The gate checks for a usable cited excerpt, distinctive technical identifiers
+    from the query (CVE/ORA IDs and uppercase product/defect codes), and optionally
+    a configured retrieval/reranker score threshold.
     Missing identifiers, a missing/unusable result, or a low score gets one retry
     with a targeted query. If evidence remains insufficient, the graph returns
     empty rather than presenting weak candidates as support. This is an exact

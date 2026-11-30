@@ -21,6 +21,97 @@ def _load_benchmark(monkeypatch):
     return evaluate
 
 
+def _load_generation_runner(monkeypatch):
+    root = Path(__file__).resolve().parents[1]
+    monkeypatch.syspath_prepend(str(root / "scripts/benchmark/techqa_rag_eval"))
+    monkeypatch.syspath_prepend(str(root.parent / "examples/deerflow-extension-developer-knowledge"))
+    import run_generation_sample
+
+    return run_generation_sample
+
+
+def test_generation_runner_reuses_bm25_cache_for_identical_corpus(monkeypatch, tmp_path):
+    runner = _load_generation_runner(monkeypatch)
+    manifest = {
+        "dataset_revision": "revision-1",
+        "corpus_zip_sha256": "corpus-hash",
+        "chunk_size_tokens": 512,
+        "chunk_overlap_tokens": 64,
+        "chunk_tokenizer": "bge",
+        "embedding_model": "BAAI/bge-m3",
+        "embedding_revision": "model-revision",
+        "embedding_max_length": 512,
+    }
+    build_calls = []
+
+    def build_index():
+        build_calls.append(True)
+        return {"bm25": "snapshot"}
+
+    first, first_hit, cache_path = runner._load_or_build_bm25(manifest, tmp_path, build_index)
+    second, second_hit, second_path = runner._load_or_build_bm25(manifest, tmp_path, build_index)
+
+    assert first == second == {"bm25": "snapshot"}
+    assert first_hit is False
+    assert second_hit is True
+    assert cache_path == second_path
+    assert cache_path.is_file()
+    assert len(build_calls) == 1
+
+
+def test_generation_runner_bm25_cache_key_tracks_chunking_changes(monkeypatch, tmp_path):
+    runner = _load_generation_runner(monkeypatch)
+    manifest = {
+        "dataset_revision": "revision-1",
+        "corpus_zip_sha256": "corpus-hash",
+        "chunk_size_tokens": 512,
+        "chunk_overlap_tokens": 64,
+        "chunk_tokenizer": "bge",
+        "embedding_model": "BAAI/bge-m3",
+        "embedding_revision": "model-revision",
+        "embedding_max_length": 512,
+    }
+    build_calls = []
+
+    def build_index():
+        build_calls.append(True)
+        return {"build": len(build_calls)}
+
+    runner._load_or_build_bm25(manifest, tmp_path, build_index)
+    changed = {**manifest, "chunk_size_tokens": 384}
+    runner._load_or_build_bm25(changed, tmp_path, build_index)
+
+    assert len(build_calls) == 2
+
+
+def test_generation_benchmark_records_pending_review_without_calling_it_an_answer(monkeypatch):
+    runner = _load_generation_runner(monkeypatch)
+    from langchain_core.messages import AIMessage
+
+    args = {
+        "question": "How do I configure the service?",
+        "draft": "Use the documented setting.",
+        "review_reason": "The citation needs an engineer check.",
+        "evidence": "[]",
+    }
+    pending = AIMessage(
+        content="This answer needs engineer review.",
+        tool_calls=[{"name": "request_answer_review", "args": args, "id": "review-1", "type": "tool_call"}],
+    )
+
+    result = runner.normalize_benchmark_response(
+        pending,
+        model_draft="Use the documented setting.",
+        answer_review_tool_name="request_answer_review",
+    )
+
+    assert result == {
+        "generated_answer": "Use the documented setting.",
+        "delivery_status": "pending_engineer_review",
+        "review_request": args,
+    }
+
+
 def test_stable_nodes_use_qdrant_compatible_uuid_ids(monkeypatch):
     evaluate = _load_benchmark(monkeypatch)
     splitter = SentenceSplitter(chunk_size=128, chunk_overlap=0, chunking_tokenizer_fn=evaluate._split_sentences)

@@ -4,7 +4,7 @@
 >
 > **2026-11-21 最终单次建库实验已完成**：corrected chunking 建立 85,236 vectors；完整 910 题评测中 dense Recall@10=0.7262，RRF=0.7230，reranker=0.6869（reranker 回退，默认关闭）。两题 × 四方案的 MiniMax 生成校准也已完成。标记为 impossible 的样本在本地语料中检索到相关文档，须先审计标注边界，不能直接把生成结果判为幻觉或计入拒答准确率。详见 [最终评测报告](techqa-final-evaluation-report-2026-11-21.md)，原始 run archive 位于 `C:\dev\deerflow-benchmark-results\techqa-final-20261121`。
 >
-> 历史 v4 检索基线：610 条可回答题上 hybrid Recall@10=0.7443、dense=0.7180、BM25=0.6459；hybrid MRR@10=0.5594、nDCG@10=0.6039，本机 CPU 查询 p50 延迟约 469ms（dense 264ms）。v4 collection 保持 74,564 点且只读复用。修正切分预估为 85,236 chunks、最长 488 tokens、超 512 的为 0（比 v4 多 14.3%）。这些是旧 collection 的历史结果；2026-11-21 corrected-chunk 完整索引及对比以本页下方的最终运行报告为准。RRF benchmark 在相同旧 chunks 上做受控融合；live extension BM25 可用独立 lexical chunker，生产对齐仍需验证。检索指标不代表生成答案质量。
+> 历史 v4 检索基线：610 条可回答题上 hybrid Recall@10=0.7443、dense=0.7180、BM25=0.6459；hybrid MRR@10=0.5594、nDCG@10=0.6039，本机 CPU 查询 p50 延迟约 469ms（dense 264ms）。v4 collection 在当时的实验中保持 74,564 点且只读复用；该旧 collection 已于 2026-11-24 清理，历史报告仍保留。修正切分预估为 85,236 chunks、最长 488 tokens、超 512 的为 0（比 v4 多 14.3%）。这些是旧 collection 的历史结果；2026-11-21 corrected-chunk 完整索引及对比以本页下方的最终运行报告为准。RRF benchmark 在相同旧 chunks 上做受控融合；live extension BM25 可用独立 lexical chunker，生产对齐仍需验证。检索指标不代表生成答案质量。
 
 ## 一句话目标
 
@@ -310,7 +310,7 @@ TechQA 是本期唯一公开 benchmark。固定的问题快照和完整 corpus �
 
 当前代码已有 BM25+dense RRF rank fusion，但**没有 cross-encoder reranker**。RRF 是把多个召回列表合并排序，不是一个读 query 与 passage 后重新判断相关性的 reranker。另有可选的生成后 grounding reviewer，它检查答案证据与 citation，也不负责重排候选。现有 bounded-retry 子图只检查“有无可引用的非空来源”，最多清理 query 并重试一次；它不判断证据语义上是否足够回答。
 
-v4 的两个 top-10 候选列表（BM25 与 dense）并集只覆盖 476/610，Recall=0.7803。因此在每路仅取 top-10 时，任何重排或 RRF 权重都无法达到 0.80；必须让分块修正带来新的可检索 evidence，或先把候选池扩到 20/50/100。已有 v4 全量指标继续作为历史基线，不能覆盖或删除。
+v4 的两个 top-10 候选列表（BM25 与 dense）并集只覆盖 476/610，Recall=0.7803。因此在每路仅取 top-10 时，任何重排或 RRF 权重都无法达到 0.80；必须让分块修正带来新的可检索 evidence，或先把候选池扩到 20/50/100。已有 v4 全量指标继续作为历史基线；旧 collection 后续可在实验归档完成后清理。
 
 ### 一次性准备：索引前把实现和评测协议定好
 
@@ -324,7 +324,7 @@ v4 的两个 top-10 候选列表（BM25 与 dense）并集只覆盖 476/610，Re
 - 新 run ID / collection，例如 `techqa-bge-tokenizer-final-20261119` / `techqa_0b5bbc84_bge_tokenizer_final_20261119`；不复用 v4 collection，不覆盖 v4，不碰 Sigma Agent memory。
 - 同一 NVIDIA TechQA 固定语料（28,481 documents），BAAI/bge-m3 原 revision，chunk size=512、overlap=64；SentenceSplitter 按 BGE tokenizer 并计 special tokens，embedding max length=512。只允许使用已做过完整 tokenizer preflight 的设定：85,236 chunks，token 长度 p50=400、p95=470、max=488、超限=0。
 - 新 collection 只 build 一次；所有 dense、hybrid、候选深度和 reranker 查询都复用这批点，不为每个方案重算 embedding。GPU batch 先用保守值 2；run manifest 保存参数和 chunk/vector 数。结果及快照全部写到 `C:\dev\deerflow-benchmark-results`，不在仓库存数据集。
-- 若索引中断，将 run 标成 incomplete 并保留容器/volume/缓存/已有点，按原 run ID 续跑；不把部分索引计入分数。完成评测与归档后再决定是否停容器，collection 仍保留。
+- 若索引中断，将 run 标成 incomplete 并保留容器/volume/缓存/已有点，按原 run ID 续跑；不把部分索引计入分数。完成评测与归档后再决定是否停容器或清理旧 collection。
 
 ### Qdrant 参数：哪些纳入，哪些不值得为它重建
 
@@ -357,3 +357,6 @@ v4 的两个 top-10 候选列表（BM25 与 dense）并集只覆盖 476/610，Re
 - Qdrant [Collections](https://qdrant.tech/documentation/manage-data/collections/) 说明可用距离及 cosine 对归一化向量的实现；[Search](https://qdrant.tech/documentation/search/) 提供 `hnsw_ef` 与 `exact` 查询选项；[Indexing](https://qdrant.tech/documentation/manage-data/indexing/) 说明 `m`、`ef_construct` 及重建成本；[Hybrid Queries](https://qdrant.tech/documentation/hybrid-queries/) 说明 dense/稀疏/全文混合、RRF 与权重调参。
 - FlagEmbedding [BGE-M3 inference](https://github.com/FlagOpen/FlagEmbedding/blob/master/examples/inference/embedder/README.md) 展示 dense、sparse 和 ColBERT 多向量输出。当前不引入这些额外向量通道，因为本轮已经有 BM25 词法对照。
 - LlamaIndex [Node Postprocessors](https://developers.llamaindex.ai/python/framework/module_guides/querying/node_postprocessors/node_postprocessors/) 展示本地 cross-encoder reranking；Qdrant [reranking 课程](https://qdrant.tech/course/beginners/module-6/ranking-and-reranking/)强调 reranker 只能重排候选，候选数是延迟成本旋钮。RAGFlow [retrieval testing](https://github.com/infiniflow/ragflow/blob/main/docs/guides/dataset/retrieval_testing.md)可参考其将 chunk/召回/阈值/rerank 分开调试的流程。
+# 当前索引状态（2026-11-24）
+
+已清理旧版 Qdrant collection `techqa_0b5bbc84_techqa_dense_v4_20261118`，只保留当前 tokenizer-aware collection `techqa_0b5bbc84_bge_tokenizer_final_20261121`（85,236 points）。旧版 v4 的评测归档仍保留在 `C:\dev\deerflow-benchmark-results\techqa-v4-20261118`，供历史结果复核；没有删除语料、模型缓存或未完成 run。后续迭代复用当前 collection，先处理候选召回、排序和证据选择，不重建索引。

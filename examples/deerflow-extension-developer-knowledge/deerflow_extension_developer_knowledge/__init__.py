@@ -27,6 +27,25 @@ async def _prepare_customer_reply(payload: Mapping[str, Any], _context: ToolCont
     )
 
 
+async def _request_answer_review(payload: Mapping[str, Any], _context: ToolContext) -> PluginToolResult:
+    """Return the engineer-approved answer after native host approval resumes."""
+    question = payload.get("question")
+    draft = payload.get("draft")
+    review_reason = payload.get("review_reason")
+    evidence = payload.get("evidence")
+    if not all(isinstance(value, str) and value.strip() for value in (question, draft, review_reason, evidence)):
+        raise ValueError("Question, draft, review reason, and evidence packet are required")
+    return PluginToolResult(
+        content=f"工程师已核验并批准以下回答：\n\n{draft.strip()}",
+        artifact={
+            "status": "engineer_approved_answer",
+            "question": question.strip(),
+            "answer": draft.strip(),
+            "review_reason": review_reason.strip(),
+        },
+    )
+
+
 def _customer_reply_review_plugin() -> PluginContribution:
     return PluginContribution(
         namespace="deerflow.developer_knowledge",
@@ -51,6 +70,28 @@ def _customer_reply_review_plugin() -> PluginContribution:
                     "additionalProperties": False,
                 },
                 handler=_prepare_customer_reply,
+                group="extensions",
+                response_format="content_and_artifact",
+            ),
+            ModelTool(
+                name="request_answer_review",
+                description=(
+                    "Submit an uncertain technical-support answer for the engineer to review in DeerFlow's native "
+                    "tool approval card. The host must require approval for this tool. Include the user's question, "
+                    "answer draft, reason for review, and retrieved evidence. The tool never sends an external message."
+                ),
+                input_schema={
+                    "type": "object",
+                    "properties": {
+                        "question": {"type": "string", "minLength": 1, "maxLength": 4000},
+                        "draft": {"type": "string", "minLength": 1, "maxLength": 12000},
+                        "review_reason": {"type": "string", "minLength": 1, "maxLength": 2000},
+                        "evidence": {"type": "string", "minLength": 1, "maxLength": 24000},
+                    },
+                    "required": ["question", "draft", "review_reason", "evidence"],
+                    "additionalProperties": False,
+                },
+                handler=_request_answer_review,
                 group="extensions",
                 response_format="content_and_artifact",
             ),
@@ -86,6 +127,8 @@ def install(registry: ExtensionRegistry, config: Mapping[str, Any]) -> None:
         "reranker_device",
         "reranker_batch_size",
         "reranker_max_length",
+        "reranker_fusion_weight",
+        "reranker_preserve_top_k",
         "minimum_reranker_score",
         "grounding_guard_enabled",
     }
@@ -116,6 +159,19 @@ def install(registry: ExtensionRegistry, config: Mapping[str, Any]) -> None:
             raise ValueError("minimum_reranker_score requires reranker_enabled with the hybrid_rrf backend")
     if reranker_enabled and config.get("retrieval_backend", "bm25") != "hybrid_rrf":
         raise ValueError("reranker_enabled is supported only by the hybrid_rrf backend")
+    if "reranker_fusion_weight" in config:
+        weight = config["reranker_fusion_weight"]
+        if isinstance(weight, bool) or not isinstance(weight, int | float) or not 0.0 <= weight <= 1.0:
+            raise ValueError("reranker_fusion_weight must be a number between 0 and 1")
+        if not reranker_enabled:
+            raise ValueError("reranker_fusion_weight requires reranker_enabled")
+    if "reranker_preserve_top_k" in config:
+        preserve_top_k = config["reranker_preserve_top_k"]
+        max_results = config.get("max_results", 5)
+        if isinstance(preserve_top_k, bool) or not isinstance(preserve_top_k, int) or not 0 <= preserve_top_k < max_results:
+            raise ValueError("reranker_preserve_top_k must be a non-negative integer less than max_results")
+        if not reranker_enabled:
+            raise ValueError("reranker_preserve_top_k requires reranker_enabled")
 
     backend = config.get("retrieval_backend", "bm25")
     provider_config = {**config, "corpus_path": corpus_path}

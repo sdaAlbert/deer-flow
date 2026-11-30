@@ -54,7 +54,7 @@ subagents:
       timeout_seconds: 300
 
 # Enable the built-in approval boundary. Ask mode is the only selectable mode;
-# every bash call requires a human decision before execution.
+# uncertain-answer review and every bash call require a human decision.
 hitl_approval:
   enabled: true
   default_mode: ask
@@ -62,7 +62,8 @@ hitl_approval:
     - ask
   review_unknown_tools: true
   # Explicitly allow the bounded, read-only investigation path. Unknown and
-  # mutating tools remain subject to Ask; bash and customer replies always ask.
+  # mutating tools remain subject to Ask; answer review, bash, and customer
+  # replies always ask.
   allow_tools:
     - knowledge_search
     - task
@@ -72,8 +73,12 @@ hitl_approval:
     - read_file
     - ls
   always_ask_tools:
+    # Optional command execution still requires approval; the answer-review
+    # tool below is the primary user-facing HITL path for uncertain RAG answers.
     - bash
     # Stable tool name for the extension's customer reply draft. Approval is
     # requested even when the deployment later adds other allowed tools.
     - ext_deerflow_developer_k_prepare_customer_reply_be21c8921077
+    # GroundingMiddleware emits this tool call when it cannot verify an answer.
+    - ext_deerflow_developer_k_request_answer_review_c42802f7f6b4
   non_interactive: deny

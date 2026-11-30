@@ -219,20 +219,31 @@ def main() -> int:
         with results_path.open("w", encoding="utf-8") as output:
             for sample in selected:
                 query = sample["question"]
-                bm25_hits = bm25.search(query, candidate_k)
-                dense_hits = evaluate._ranked_nodes(dense_retriever.retrieve(query))
+                focused_query = evaluate.focused_query_variant(query)
+                candidates = [
+                    evaluate._to_retrieval_result(bm25.search(query, candidate_k), "techqa-bm25"),
+                    evaluate._to_retrieval_result(
+                        evaluate._ranked_nodes(dense_retriever.retrieve(query)),
+                        "techqa-bge-m3-qdrant",
+                    ),
+                ]
+                if focused_query is not None:
+                    candidates.append(
+                        evaluate._to_retrieval_result(
+                            bm25.search(focused_query, candidate_k),
+                            "techqa-bm25-focused",
+                        )
+                    )
                 hybrid_candidates = evaluate.reciprocal_rank_fusion(
-                    [
-                        evaluate._to_retrieval_result(bm25_hits, "techqa-bm25"),
-                        evaluate._to_retrieval_result(dense_hits, "techqa-bge-m3-qdrant"),
-                    ],
+                    candidates,
                     top_k=candidate_k,
                     rrf_k=60,
+                    query=query,
                 )
                 hybrid_hits = evaluate._ranked_nodes_from_result(hybrid_candidates)[: args.top_k]
                 arms = {
                     "no_rag": [],
-                    "bm25": bm25_hits[: args.top_k],
+                    "bm25": bm25.search(query, candidate_k)[: args.top_k],
                     "hybrid_rrf": hybrid_hits,
                 }
                 if reranker is not None:

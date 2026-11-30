@@ -38,7 +38,7 @@ from deerflow_extension_developer_knowledge.chunking import create_sentence_spli
 from deerflow_extension_developer_knowledge.provider import _tokens  # noqa: E402
 from deerflow_extension_developer_knowledge.reranker import DEFAULT_MODEL as DEFAULT_RERANKER_MODEL  # noqa: E402
 from deerflow_extension_developer_knowledge.reranker import LocalCrossEncoderReranker  # noqa: E402
-from deerflow_extension_developer_knowledge.retrieval_fusion import reciprocal_rank_fusion  # noqa: E402
+from deerflow_extension_developer_knowledge.retrieval_fusion import focused_query_variant, reciprocal_rank_fusion  # noqa: E402
 from deerflow_extension_developer_knowledge.retrieval_graph import build_bounded_retrieval_graph  # noqa: E402
 
 DATASET_ID = "nvidia/TechQA-RAG-Eval"
@@ -361,15 +361,18 @@ async def _evaluate(
         return _to_retrieval_result(candidates[:top_k], "techqa-bge-m3-qdrant")
 
     async def _hybrid_candidates(query: str, cache_key: str) -> RetrievalResult:
-        lexical = bm25.search(query, candidate_k)
-        dense = _ranked_nodes(dense_retriever.retrieve(query))
+        focused_query = focused_query_variant(query)
+        lexical_and_dense = [
+            _to_retrieval_result(bm25.search(query, candidate_k), "techqa-bm25"),
+            _to_retrieval_result(_ranked_nodes(dense_retriever.retrieve(query)), "techqa-bge-m3-qdrant"),
+        ]
+        if focused_query is not None:
+            lexical_and_dense.append(_to_retrieval_result(bm25.search(focused_query, candidate_k), "techqa-bm25-focused"))
         fused = reciprocal_rank_fusion(
-            [
-                _to_retrieval_result(lexical, "techqa-bm25"),
-                _to_retrieval_result(dense, "techqa-bge-m3-qdrant"),
-            ],
+            lexical_and_dense,
             top_k=candidate_k,
             rrf_k=60,
+            query=query,
         )
         candidate_cache[(query, cache_key)] = _ranked_nodes_from_result(fused)
         return fused

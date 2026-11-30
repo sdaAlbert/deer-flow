@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 
@@ -118,6 +119,68 @@ def test_reciprocal_rank_fusion_votes_once_per_source_document(extension_package
     assert [item.source.title for item in fused.hits] == ["docs/a.md", "docs/b.md"]
     assert fused.hits[0].content == "BM25 excerpt from A"
     assert fused.hits[0].score == pytest.approx(1 / 61 + 1 / 62)
+
+
+def test_reciprocal_rank_fusion_selects_the_best_sibling_passage_for_query(extension_package):
+    from deerflow_extension_developer_knowledge.retrieval_fusion import reciprocal_rank_fusion
+
+    from deerflow.knowledge import KnowledgeSource, RetrievalHit, RetrievalResult
+
+    def hit(provider, title, excerpt, score):
+        source = KnowledgeSource(provider=provider, title=title, excerpt=excerpt)
+        return RetrievalHit(content=excerpt, source=source, score=score)
+
+    lexical = RetrievalResult(
+        hits=[
+            hit("bm25", "ihs-ssl.txt", "General SSL configuration overview.", 9.0),
+            hit("bm25", "ihs-ssl.txt", "For IHS v7 set SSLClientAuth required in httpd.conf.", 4.0),
+            hit("bm25", "other.txt", "Unrelated setup.", 3.0),
+        ]
+    )
+    dense = RetrievalResult(
+        hits=[
+            hit("dense", "other.txt", "Unrelated setup.", 0.9),
+            hit("dense", "ihs-ssl.txt", "Enable SSLClientAuth required for IHS version 7.", 0.8),
+        ]
+    )
+
+    fused = reciprocal_rank_fusion(
+        [lexical, dense],
+        top_k=2,
+        query="How do I configure SSLClientAuth for IBM HTTP Server v7?",
+    )
+
+    assert [item.source.title for item in fused.hits] == ["ihs-ssl.txt", "other.txt"]
+    assert "General SSL configuration overview." in fused.hits[0].content
+    assert "SSLClientAuth required" in fused.hits[0].content
+    assert fused.hits[0].source.excerpt == fused.hits[0].content
+    assert fused.hits[0].score == pytest.approx(1 / 61 + 1 / 62)
+
+
+def test_reciprocal_rank_fusion_prefers_answer_procedure_over_matching_log_excerpt(extension_package):
+    from deerflow_extension_developer_knowledge.retrieval_fusion import reciprocal_rank_fusion
+
+    from deerflow.knowledge import KnowledgeSource, RetrievalHit, RetrievalResult
+
+    def hit(excerpt, score):
+        source = KnowledgeSource(provider="test", title="ihs-ssl.txt", excerpt=excerpt)
+        return RetrievalHit(content=excerpt, source=source, score=score)
+
+    candidates = RetrievalResult(
+        hits=[
+            hit("IBM HTTP Server SSL setup overview.", 3.0),
+            hit("HTTP Server v7 SSLClientAuth required error configuration failure.", 2.0),
+            hit("RESOLVING THE PROBLEM: Set SSLClientAuth to required in httpd.conf.", 1.0),
+        ]
+    )
+
+    fused = reciprocal_rank_fusion(
+        [candidates],
+        top_k=1,
+        query="How do I configure SSLClientAuth for IBM HTTP Server v7?",
+    )
+
+    assert "RESOLVING THE PROBLEM" in fused.hits[0].content
 
 
 def test_reciprocal_rank_fusion_rejects_invalid_limits(extension_package):
@@ -261,9 +324,12 @@ def test_customer_reply_tool_is_registered_by_the_extension(extension_package, t
         install(registry, {"corpus_path": str(tmp_path)})
 
     loaded = registry.build()
-    (tool,) = build_plugin_tools(loaded)
+    tools = {tool.name: tool for tool in build_plugin_tools(loaded)}
+    tool = tools[plugin_tool_name("deerflow.developer_knowledge", "prepare_customer_reply")]
     assert tool.name == plugin_tool_name("deerflow.developer_knowledge", "prepare_customer_reply")
     assert "approval" in tool.description.lower()
+    answer_review = tools[plugin_tool_name("deerflow.developer_knowledge", "request_answer_review")]
+    assert "approval card" in answer_review.description.lower()
 
 
 @pytest.mark.asyncio
@@ -290,7 +356,7 @@ async def test_customer_reply_approval_pauses_then_resumes_with_edited_draft(ext
     registry = HostRegistry()
     with registry.attributed_to("test:developer-knowledge"):
         install(registry, {"corpus_path": str(tmp_path)})
-    (tool,) = build_plugin_tools(registry.build())
+    tool = next(tool for tool in build_plugin_tools(registry.build()) if tool.name.endswith("prepare_customer_reply_be21c8921077"))
     call = {
         "name": tool.name,
         "id": "review-draft-1",
@@ -364,7 +430,7 @@ async def test_rejected_customer_reply_never_returns_approved_artifact(extension
     registry = HostRegistry()
     with registry.attributed_to("test:developer-knowledge"):
         install(registry, {"corpus_path": str(tmp_path)})
-    (tool,) = build_plugin_tools(registry.build())
+    tool = next(tool for tool in build_plugin_tools(registry.build()) if tool.name.endswith("prepare_customer_reply_be21c8921077"))
     call = {
         "name": tool.name,
         "id": "review-draft-reject",
@@ -600,6 +666,48 @@ async def test_reranker_orders_candidates_and_keeps_citations(extension_package)
     assert seen == [("query", "low"), ("query", "high"), ("query", "medium")]
 
 
+def test_reranker_fusion_preserves_rrf_head_and_promotes_cross_encoder_tail(extension_package):
+    from deerflow_extension_developer_knowledge.retrieval_fusion import rerank_with_rrf_guardrail
+
+    from deerflow.knowledge import KnowledgeSource, RetrievalHit, RetrievalResult
+
+    def hit(index):
+        name = f"doc-{index}.md"
+        return RetrievalHit(
+            content=f"evidence {index}",
+            score=1.0 / index,
+            source=KnowledgeSource(provider="test", title=name, excerpt=f"evidence {index}"),
+        )
+
+    original = RetrievalResult(hits=[hit(index) for index in range(1, 11)])
+    cross_encoder_order = RetrievalResult(hits=[hit(index) for index in (10, 9, 8, 7, 6, 5, 4, 3, 2, 1)])
+
+    fused = rerank_with_rrf_guardrail(
+        original,
+        cross_encoder_order,
+        top_k=10,
+        preserve_top_k=5,
+        reranker_weight=1.0,
+    )
+
+    titles = [item.source.title for item in fused.hits]
+    assert titles[:5] == [f"doc-{index}.md" for index in range(1, 6)]
+    assert set(titles[5:8]) == {"doc-8.md", "doc-9.md", "doc-10.md"}
+    assert len(titles) == 10
+
+
+def test_reranker_fusion_validates_weight_and_preserved_prefix(extension_package):
+    from deerflow_extension_developer_knowledge.retrieval_fusion import rerank_with_rrf_guardrail
+
+    from deerflow.knowledge import RetrievalResult
+
+    with pytest.raises(ValueError, match="reranker_weight"):
+        rerank_with_rrf_guardrail(RetrievalResult(), RetrievalResult(), top_k=10, preserve_top_k=5, reranker_weight=-0.1)
+
+    with pytest.raises(ValueError, match="preserve_top_k"):
+        rerank_with_rrf_guardrail(RetrievalResult(), RetrievalResult(), top_k=5, preserve_top_k=5, reranker_weight=0.25)
+
+
 @pytest.mark.asyncio
 async def test_reranker_threshold_retries_once_then_fails_closed(extension_package):
     from deerflow_extension_developer_knowledge.retrieval_graph import build_bounded_retrieval_graph
@@ -637,6 +745,8 @@ def test_install_validates_reranker_scope_and_threshold(extension_package, tmp_p
         {"reranker_enabled": True},
         {"reranker_enabled": True, "retrieval_backend": "hybrid_rrf", "minimum_reranker_score": 1.1},
         {"retrieval_backend": "hybrid_rrf", "minimum_reranker_score": 0.4},
+        {"retrieval_backend": "hybrid_rrf", "reranker_enabled": True, "reranker_fusion_weight": 1.1},
+        {"retrieval_backend": "hybrid_rrf", "reranker_enabled": True, "max_results": 5, "reranker_preserve_top_k": 5},
     ):
         with pytest.raises(ValueError, match="reranker"):
             install(Registry(), {"corpus_path": str(tmp_path), **config})
@@ -691,11 +801,13 @@ async def test_hybrid_reranks_expanded_rrf_candidate_pool(extension_package, tmp
             "max_results": 10,
             "hybrid_candidate_count": 50,
             "reranker_enabled": True,
+            "reranker_preserve_top_k": 5,
+            "reranker_fusion_weight": 0.25,
         }
     )
     output = await provider._search_once("question")
 
-    assert provider.reranker.received == (50, 10)
+    assert provider.reranker.received == (50, 50)
     assert len(output.hits) == 10
 
 
@@ -715,3 +827,119 @@ async def test_single_pass_mode_skips_the_retrieval_graph(extension_package, tmp
     await provider.search("Please explain the fictional moonstone reactor")
 
     assert calls == ["Please explain the fictional moonstone reactor"]
+
+
+@pytest.mark.asyncio
+async def test_uncertain_answer_uses_native_approval_card_and_returns_engineer_edit(extension_package, tmp_path, monkeypatch):
+    """An ungrounded answer pauses in DeerFlow HITL, then returns the edited answer verbatim."""
+    from deerflow_extension_developer_knowledge import install
+    from deerflow_extension_developer_knowledge.grounding import GroundingMiddleware
+    from langchain.agents import create_agent
+    from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
+    from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+    from langgraph.checkpoint.memory import InMemorySaver
+    from langgraph.types import Command
+
+    from deerflow.approvals.middleware import ToolApprovalMiddleware
+    from deerflow.config.app_config import AppConfig
+    from deerflow.config.hitl_approval_config import HitlApprovalConfig
+    from deerflow.extensions.plugin_tools import build_plugin_tools, plugin_tool_name
+    from deerflow.extensions.registry import ExtensionRegistry as HostRegistry
+    from deerflow.knowledge import KnowledgeSource
+    from deerflow.knowledge.sources import citation, source_artifact
+
+    class ScriptedModel(GenericFakeChatModel):
+        def bind_tools(self, tools, **kwargs):
+            return self
+
+    (tmp_path / "README.md").write_text("A small local corpus.", encoding="utf-8")
+    registry = HostRegistry()
+    with registry.attributed_to("test:developer-knowledge"):
+        install(registry, {"corpus_path": str(tmp_path)})
+    review_tool_name = plugin_tool_name("deerflow.developer_knowledge", "request_answer_review")
+    review_tool = next(tool for tool in build_plugin_tools(registry.build()) if tool.name == review_tool_name)
+
+    source = KnowledgeSource(provider="test", title="docs/setup.md", excerpt="IHS uses SSLClientAuth required for mandatory client certificate authentication.")
+    source_citation = citation(source)
+    artifact = source_artifact([source])
+    draft = f"Set SSLClientAuth required. {source_citation}"
+
+    class Reviewer:
+        async def ainvoke(self, _messages, *, config):
+            return AIMessage(
+                content=json.dumps(
+                    {
+                        "draft_grounded": False,
+                        "corrected_answer_grounded": False,
+                        "task_answered": False,
+                        "corrected_answer": "",
+                        "reason": "The draft does not cover all steps requested by the user.",
+                    }
+                )
+            )
+
+    monkeypatch.setattr("deerflow.models.create_chat_model", lambda **_kwargs: Reviewer())
+    policy = HitlApprovalConfig(
+        enabled=True,
+        default_mode="ask",
+        allowed_modes=["ask"],
+        review_unknown_tools=True,
+        always_ask_tools=[review_tool_name],
+    )
+    thread_id = "answer-review-thread"
+    config = {"configurable": {"thread_id": thread_id}}
+    graph = create_agent(
+        model=ScriptedModel(messages=iter([AIMessage(content=draft), AIMessage(content="The answer was reviewed.")])),
+        tools=[review_tool],
+        middleware=[
+            ToolApprovalMiddleware(
+                policy,
+                app_config=AppConfig(sandbox={"use": "deerflow.sandbox.local:LocalSandboxProvider"}, hitl_approval=policy),
+            ),
+            GroundingMiddleware(),
+        ],
+        checkpointer=InMemorySaver(),
+    )
+
+    paused = await graph.ainvoke(
+        {
+            "messages": [
+                HumanMessage("How do I require client certificates?"),
+                ToolMessage(
+                    name="knowledge_search",
+                    tool_call_id="search-1",
+                    content=f"[1] {source_citation}\n{source.excerpt}",
+                    artifact=artifact,
+                ),
+            ]
+        },
+        config,
+        context={"user_id": "support-engineer", "thread_id": thread_id},
+    )
+    assert "__interrupt__" in paused
+    action = paused["__interrupt__"][0].value["actions"][0]
+    assert action["tool_name"] == review_tool_name
+    assert action["args"]["question"] == "How do I require client certificates?"
+    assert "does not cover all steps" in action["args"]["review_reason"]
+    assert "docs/setup.md" in action["args"]["evidence"]
+
+    edited_answer = f"Enable SSLClientAuth required and validate the client CA chain. {source_citation}"
+    resumed = await graph.ainvoke(
+        Command(
+            resume={
+                "responses": [
+                    {
+                        "request_id": action["request_id"],
+                        "tool_call_id": action["tool_call_id"],
+                        "option_id": "edit",
+                        "args": {**action["args"], "draft": edited_answer},
+                    }
+                ]
+            }
+        ),
+        config,
+        context={"user_id": "support-engineer", "thread_id": thread_id},
+    )
+
+    assert resumed["messages"][-1].content == edited_answer
+    assert resumed["messages"][-1].additional_kwargs["deerflow_grounding_outcome"] == "engineer_approved"

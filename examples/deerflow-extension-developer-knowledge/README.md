@@ -18,14 +18,25 @@ approval. See [WORKFLOW_ACCEPTANCE.md](WORKFLOW_ACCEPTANCE.md) and merge
 `config.yaml`. The snippet is intentionally separate from extension config
 because approval and checkpoint policy belong to the Gateway operator.
 
-The extension also registers `prepare_customer_reply`. When the Lead Agent is
-asked to prepare a customer response, the support engineer can review the full
-draft in DeerFlow's native tool approval card, edit it, approve it, or reject it.
-The approval middleware pauses the same Lead Agent thread and resumes from its
-checkpoint. The tool returns the approved text for the engineer to send; it does
-not send email or chat. To enforce this gate, merge the workflow config's
-`hitl_approval.always_ask_tools` entry and keep `hitl_approval.enabled: true`.
-The extension tool name is stable: `ext_deerflow_developer_k_prepare_customer_reply_be21c8921077`.
+When `grounding_guard_enabled: true`, the post-generation reviewer checks
+product/version alignment, whether the core request was answered, and citation
+support. A supported answer that still cannot resolve the requested version,
+cause, or fix is routed through `request_answer_review`; DeerFlow's native
+tool approval card presents the question, draft, review reason, and retrieved
+evidence in the chat. The engineer can edit, approve, or reject the draft. The
+approval middleware pauses the Lead Agent thread and resumes from its
+checkpoint. An approved or edited answer is returned verbatim; a rejected draft
+is not presented as verified. This tool never sends a message externally.
+Configure `hitl_approval.always_ask_tools` with
+`ext_deerflow_developer_k_request_answer_review_c42802f7f6b4` and keep
+`hitl_approval.enabled: true`.
+
+The extension also registers `prepare_customer_reply` for the separate case
+where an engineer explicitly asks to review a customer-facing response. It
+uses the same native approval card but is not the automatic uncertain-answer
+path; it returns the approved text for the engineer to send and does not send
+email or chat. Its stable tool name is
+`ext_deerflow_developer_k_prepare_customer_reply_be21c8921077`.
 
 When `retrieval_mode` is `bounded_retry` (the default), the provider runs a small,
 stateless LangGraph graph: retrieve once, check for a non-empty excerpt with a
@@ -82,7 +93,9 @@ plugins:
       retrieval_mode: bounded_retry
       # Set only after calibrating on labeled queries; leave unset initially.
       # minimum_similarity_score: 0.68
-      grounding_guard_enabled: false
+      # Runs an LLM evidence review after knowledge-backed answers and routes
+      # uncertain drafts to the native DeerFlow approval card.
+      grounding_guard_enabled: true
       include_paths:
         - docs/guide
         - backend/docs
@@ -110,11 +123,15 @@ plugins:
 ```
 
 To try hybrid retrieval, change the backend to `hybrid_rrf` and optionally set
-`hybrid_candidate_count` (1–100) and `rrf_k` (default 60). The provider queries
-the local BM25 and LlamaIndex/Qdrant retrievers, fuses ranks by source path,
-and keeps one best-ranked excerpt per source. It does not require another
-embedding model or collection. The similarity threshold is not supported in
-hybrid mode because BM25 and vector similarity scores use different scales.
+`hybrid_candidate_count` (1–100) and `rrf_k` (default 60). The provider runs
+BM25 and LlamaIndex/Qdrant retrieval on the full question, then adds one extra
+BM25 search for a focused variant made from its first line plus short technical
+identifiers such as versions and error codes. These ranks are fused by source
+path. For the top three sources it keeps the highest-ranked excerpt and can
+append one query-relevant sibling excerpt from the same source. This does not
+require another embedding model or collection. The similarity threshold is not
+supported in hybrid mode because BM25 and vector similarity scores use
+different scales.
 
 To rerank the fused candidate pool with a local cross-encoder, install the
 optional dependency into the same Python environment used by the Gateway:
@@ -135,9 +152,18 @@ reranker_model: cross-encoder/ms-marco-MiniLM-L-6-v2
 reranker_device: auto # auto, cuda, or cpu
 reranker_batch_size: 8
 reranker_max_length: 512
+reranker_fusion_weight: 0.25
+reranker_preserve_top_k: 5
 # Leave unset until calibrated on labeled development questions.
 # minimum_reranker_score: 0.70
 ```
+
+The reranker scores the full RRF candidate pool. The default fusion keeps the
+first five RRF results in place and uses a weighted reciprocal-rank score to
+reorder the remaining candidates. Set `max_results` above
+`reranker_preserve_top_k` (10 is a useful evaluation setting) for the reordered
+tail to enter the evidence context. This guardrail avoids replacing the entire
+RRF ranking with the generic cross-encoder ranking.
 
 On first use, the model weights are downloaded to the Hugging Face cache unless
 already present. `auto` selects CUDA only when PyTorch sees at least 1.5 GiB of
@@ -195,15 +221,22 @@ file paths.
 - Set `retrieval_backend: bm25` to run the zero-embedding-cost lexical baseline.
 - Set `retrieval_backend: hybrid_rrf` to fuse BM25 and dense ranks by source
   path. Set `hybrid_candidate_count` independently of `max_results` to let RRF
-  preserve a wider candidate pool. The hybrid result contains one excerpt per
-  file to avoid duplicate chunks crowding the evidence list.
+  preserve a wider candidate pool. Hybrid search also tries a BM25-focused query
+  made from the issue's first line and short exact technical identifiers. A
+  read-only Dense pilot on the failure subset showed that adding a second Dense
+  query could hurt as well as help ranking. The final
+  evidence keeps one ranked source per file and may attach one sibling passage
+  for each of the top three sources, preserving source attribution while
+  reducing the chance that a single incomplete chunk hides the answer.
 - Set `reranker_enabled: true` only with `retrieval_backend: hybrid_rrf` to
   apply a local cross-encoder after RRF and before evidence assessment. The
+  default rank fusion preserves the RRF prefix and only reorders its tail. The
   reranker can reorder candidates it receives but cannot recover documents
-  absent from the BM25/dense candidate pool. `minimum_reranker_score` is
-  optional and should remain unset until calibrated; below-threshold evidence
-  triggers the graph's single deterministic query-cleanup retry, then returns
-  empty if evidence remains insufficient.
+  absent from the BM25/dense candidate pool. `reranker_fusion_weight` controls
+  its rank contribution (0–1), while `reranker_preserve_top_k` sets the stable
+  RRF prefix. `minimum_reranker_score` is optional and should remain unset until
+  calibrated; below-threshold evidence triggers the graph's single deterministic
+  query-cleanup retry, then returns empty if evidence remains insufficient.
 - Set `retrieval_mode: single_pass` to compare against the bounded-retry graph.
 - For the LlamaIndex backend, `minimum_similarity_score` can make the bounded
   retrieval graph treat low-scoring results as insufficient and try one
@@ -213,10 +246,13 @@ file paths.
 - Set `grounding_guard_enabled: true` to enable the optional lead-agent
   post-generation grounding reviewer. It validates citations against evidence
   returned in the current turn, asks the configured model to check factual
-  claims, and permits one grounded rewrite. It makes one additional model call
-  per knowledge-backed final answer; malformed, unsupported, or unverifiable
-  answers fail closed to a short abstention. Keep it disabled for cost-sensitive
-  runs until you explicitly want this behavior.
+  claims, and permits one grounded rewrite. If the reviewer cannot verify the
+  answer, the middleware submits the question, draft, reason, and retrieved
+  excerpts through the native `request_answer_review` approval card. The engineer
+  can edit, approve, or reject; approved text resumes in the same thread. It
+  makes up to one additional model call per knowledge-backed answer, plus an
+  approval pause when needed. Keep it disabled for cost-sensitive runs until
+  you explicitly want this behavior.
 - Empty retrieval returns no evidence. Without the optional grounding guard,
   final abstention still depends on the Agent following the tool instructions.
 - The knowledge tool instructs the Agent to use only claims supported by

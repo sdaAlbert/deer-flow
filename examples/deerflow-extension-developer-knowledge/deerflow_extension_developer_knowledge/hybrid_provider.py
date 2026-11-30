@@ -12,7 +12,7 @@ from .llamaindex_provider import LlamaIndexDeveloperKnowledgeProvider
 from .observability import finish_reranker_observation, finish_retrieval_observation, reranker_observation, retrieval_observation
 from .provider import LocalDeveloperKnowledgeProvider
 from .reranker import DEFAULT_MODEL, LocalCrossEncoderReranker
-from .retrieval_fusion import reciprocal_rank_fusion
+from .retrieval_fusion import focused_query_variant, reciprocal_rank_fusion, rerank_with_rrf_guardrail
 from .retrieval_graph import build_bounded_retrieval_graph
 
 
@@ -37,6 +37,15 @@ class HybridDeveloperKnowledgeProvider:
             raise ValueError("minimum_similarity_score is supported only by the llamaindex backend")
         self.reranker = None
         if config.get("reranker_enabled", False):
+            self.reranker_fusion_weight = config.get("reranker_fusion_weight", 0.25)
+            if isinstance(self.reranker_fusion_weight, bool) or not isinstance(self.reranker_fusion_weight, int | float) or not 0 <= self.reranker_fusion_weight <= 1:
+                raise ValueError("reranker_fusion_weight must be a number between 0 and 1")
+            self.reranker_preserve_top_k = validate_int(
+                "reranker_preserve_top_k",
+                config.get("reranker_preserve_top_k", min(5, self.max_results - 1)),
+                minimum=0,
+                maximum=self.max_results - 1,
+            )
             self.reranker = LocalCrossEncoderReranker(
                 model_name=config.get("reranker_model", DEFAULT_MODEL),
                 device=config.get("reranker_device", "auto"),
@@ -90,11 +99,16 @@ class HybridDeveloperKnowledgeProvider:
             return result
 
     async def _search_once(self, query: str) -> RetrievalResult:
-        lexical_result, dense_result = await asyncio.gather(
-            self.lexical.search(query),
-            self.dense.search(query),
+        focused_query = focused_query_variant(query)
+        retrieval_results = await asyncio.gather(self.lexical.search(query), self.dense.search(query))
+        if focused_query is not None:
+            retrieval_results.append(await self.lexical.search(focused_query))
+        fused = reciprocal_rank_fusion(
+            retrieval_results,
+            top_k=self.candidate_count,
+            rrf_k=self.rrf_k,
+            query=query,
         )
-        fused = reciprocal_rank_fusion([lexical_result, dense_result], top_k=self.candidate_count, rrf_k=self.rrf_k)
         if self.reranker is not None:
             with reranker_observation(
                 query,
@@ -102,7 +116,15 @@ class HybridDeveloperKnowledgeProvider:
                 device=self.reranker.device,
                 candidate_count=len(fused.hits),
             ) as observation:
-                reranked = await self.reranker.rerank(query, fused, top_k=self.max_results)
-                finish_reranker_observation(observation, reranked)
-                return reranked
+                reranked = await self.reranker.rerank(query, fused, top_k=len(fused.hits))
+                result = rerank_with_rrf_guardrail(
+                    fused,
+                    reranked,
+                    top_k=self.max_results,
+                    preserve_top_k=self.reranker_preserve_top_k,
+                    reranker_weight=float(self.reranker_fusion_weight),
+                    rrf_k=self.rrf_k,
+                )
+                finish_reranker_observation(observation, result)
+                return result
         return RetrievalResult(hits=fused.hits[: self.max_results])

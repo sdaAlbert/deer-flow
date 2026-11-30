@@ -42,6 +42,10 @@ def test_workflow_config_matches_deerflow_runtime_schemas():
     assert subagents.custom_agents["code_researcher"].tools == ["knowledge_search"]
     assert subagents.custom_agents["docs_researcher"].max_turns == 2
     assert subagents.custom_agents["code_researcher"].max_turns == 2
-    assert approvals.always_ask_tools == ["bash", "ext_deerflow_developer_k_prepare_customer_reply_be21c8921077"]
+    assert approvals.always_ask_tools == [
+        "bash",
+        "ext_deerflow_developer_k_prepare_customer_reply_be21c8921077",
+        "ext_deerflow_developer_k_request_answer_review_c42802f7f6b4",
+    ]
     assert "For an issue that needs both independent tracks, delegate once" in skill_contents
-    assert "The reviewer can approve, edit, or reject the exact draft" in skill_contents
+    assert "the engineer can edit, approve, or reject the draft" in skill_contents
